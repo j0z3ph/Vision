@@ -90,7 +90,9 @@ async def run(pc, signaling):
         await asyncio.sleep(0.1)
 
     print("Connection established, waiting for frames...")
-    await asyncio.sleep(100)  # Wait for 35 seconds to receive frames
+    #await asyncio.sleep(10)  # Wait for 35 seconds to receive frames
+    while pc.connectionState == "connected":
+        await asyncio.sleep(0.1)
 
     print("Closing connection")
 
