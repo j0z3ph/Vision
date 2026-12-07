@@ -1,0 +1,33 @@
+syntax = "proto3";
+
+package calculadora;
+
+// Definición del servicio
+service Calculadora {
+  rpc Dividir (PeticionDivision) returns (RespuestaDivision) {}
+  rpc Sumar (PeticionSuma) returns (RespuestaSuma) {}
+  
+}
+
+// Estructura de los datos de entrada
+message PeticionDivision {
+  double dividendo = 1;
+  double divisor = 2;
+}
+
+message PeticionSuma {
+  string operacion = 1;
+}
+
+
+// Estructura de los datos de salida
+message RespuestaDivision {
+  double resultado = 1;
+}
+
+message RespuestaSuma {
+  double resultado = 1;
+}
+
+
+// python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. calculadora.proto
