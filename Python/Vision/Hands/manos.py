@@ -1,135 +1,83 @@
-import cv2
 import mediapipe as mp
-import time
-import math as math
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
+import cv2
+import numpy as np
 
-class HandTrackingDynamic:
-    def __init__(self, mode=False, maxHands=2, detectionCon=0.5, trackCon=0.5, verbose=False):
-        self.__mode__ = mode
-        self.__maxHands__ = maxHands
-        self.__detectionCon__ = detectionCon
-        self.__trackCon__ = trackCon
-        self.handsMp = mp.solutions.hands
-        self.hands = self.handsMp.Hands()
-        self.mpDraw = mp.solutions.drawing_utils
-        self.tipIds = [4, 8, 12, 16, 20]
-        self.verbose = verbose
+model_path = "hand_landmarker.task"
+HAND_CONNECTIONS = [
+    (0, 1), (1, 2), (2, 3), (3, 4),        # Thumb
+    (0, 5), (5, 6), (6, 7), (7, 8),        # Index
+    (0, 9), (9, 10), (10, 11), (11, 12),   # Middle
+    (0, 13), (13, 14), (14, 15), (15, 16), # Ring
+    (0, 17), (17, 18), (18, 19), (19, 20), # Pinky
+    (5, 9), (9, 13), (13, 17)              # Palm connections
+]
 
-    def findFingers(self, frame, draw=True):
-        imgRGB = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-        self.results = self.hands.process(imgRGB)
-        if self.results.multi_hand_landmarks:
-            for handLms in self.results.multi_hand_landmarks:
-                if draw:
-                    self.mpDraw.draw_landmarks(
-                        frame, handLms, self.handsMp.HAND_CONNECTIONS
-                    )
+def to_pixel(x_norm: float, y_norm: float, w: int, h: int) -> tuple[int, int]:
+    # keep to [0,1] to avoid occasional out-of-range artifacts
+    x = min(max(x_norm, 0.0), 1.0)
+    y = min(max(y_norm, 0.0), 1.0)
+    return int(x * w), int(y * h)
 
-        return frame
+def draw_hand_landmarks_tasks_only(
+    image_bgr: np.ndarray,
+    hand_landmarks_list,
+    connections=HAND_CONNECTIONS,
+    draw_points=True,
+    draw_connections=True,
+    point_radius=3,
+    point_thickness=-1,
+    line_thickness=2,
+):
+    annotated = image_bgr.copy()
+    h, w = annotated.shape[:2]
 
-    def findPosition(self, frame, draw=True):
-        self.lmsList = []
-        if self.results.multi_hand_landmarks:
-            for handLms in self.results.multi_hand_landmarks:
-                xList = []
-                yList = []
-                bbox = []
-                for id, lm in enumerate(handLms.landmark):
-                    h, w, c = frame.shape
-                    cx, cy = int(lm.x * w), int(lm.y * h)
-                    xList.append(cx)
-                    yList.append(cy)
-                    self.lmsList.append([id, cx, cy])
-                    if draw:
-                        cv2.circle(frame, (cx, cy), 5, (255, 0, 255), cv2.FILLED)
+    for hand_landmarks in hand_landmarks_list:
+        # Convert normalized landmarks to pixel coords
+        pts = [to_pixel(lm.x, lm.y, w, h) for lm in hand_landmarks]
 
-                xmin, xmax = min(xList), max(xList)
-                ymin, ymax = min(yList), max(yList)
-                bbox = xmin, ymin, xmax, ymax
-                if self.verbose:
-                    print("Hands Keypoint")
-                    print(bbox)
-                if draw:
-                    cv2.rectangle(
-                        frame,
-                        (xmin - 20, ymin - 20),
-                        (xmax + 20, ymax + 20),
-                        (0, 255, 0),
-                        2,
-                    )
+        if draw_connections:
+            for a, b in connections:
+                cv2.line(annotated, pts[a], pts[b], (0, 255, 0), line_thickness)
 
-        return self.lmsList
+        if draw_points:
+            for (x, y) in pts:
+                cv2.circle(annotated, (x, y), point_radius, (0, 0, 255), point_thickness)
 
-    def findFingerUp(self):
-        fingers = []
+    return annotated
+
+def run_hand_landmarker_on_image_tasks_only(cv_image):
+    base_options = python.BaseOptions(model_asset_path=model_path)
+    options = vision.HandLandmarkerOptions(
+        base_options=base_options,
+        num_hands=2,
+        min_hand_detection_confidence=0.5,
+        running_mode=vision.RunningMode.IMAGE
+    )
+
+    with vision.HandLandmarker.create_from_options(options) as landmarker:
+        if cv_image is None:
+            print("Error")
+            return
+
+        rgb_image = cv2.cvtColor(cv_image, cv2.COLOR_BGR2RGB)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb_image)
+
+        result = landmarker.detect(mp_image)
+
+    if result.hand_landmarks:
+        annotated = draw_hand_landmarks_tasks_only(cv_image, result.hand_landmarks)
+        return annotated
+        #cv2.imshow("Result", annotated)
+    else:
+        return cv_image
         
-        if len(self.lmsList) > 0:
+vid = cv2.VideoCapture(0)
 
-            if self.lmsList[self.tipIds[0]][1] > self.lmsList[self.tipIds[0] - 1][1]:
-                fingers.append(1)
-            else:
-                fingers.append(0)
-
-            for id in range(1, 5):
-                if self.lmsList[self.tipIds[id]][2] < self.lmsList[self.tipIds[id] - 2][2]:
-                    fingers.append(1)
-                else:
-                    fingers.append(0)
-
-        return fingers
-
-    def findDistance(self, p1, p2, frame, draw=True, r=15, t=3):
-
-        if len(self.lmsList) > 0:
-            x1, y1 = self.lmsList[p1][1:]
-            x2, y2 = self.lmsList[p2][1:]
-            cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-
-            if draw:
-                cv2.line(frame, (x1, y1), (x2, y2), (255, 0, 255), t)
-                cv2.circle(frame, (x1, y1), r, (255, 0, 255), cv2.FILLED)
-                cv2.circle(frame, (x2, y2), r, (255, 0, 0), cv2.FILLED)
-                cv2.circle(frame, (cx, cy), r, (0, 0.255), cv2.FILLED)
-            len = math.hypot(x2 - x1, y2 - y1)
-
-        return len, frame, [x1, y1, x2, y2, cx, cy]
-
-
-def main():
-
-    ctime = 0
-    ptime = 0
-    cap = cv2.VideoCapture(0)
-    detector = HandTrackingDynamic()
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-    if not cap.isOpened():
-        print("Cannot open camera")
-        exit()
-
-    while True:
-        ret, frame = cap.read()
-
-        frame = detector.findFingers(frame)
-        lmsList = detector.findPosition(frame)
-        finger = detector.findFingerUp()
-        #print(finger)
-        #print(lmsList)
-        #if len(lmsList) != 0:
-        #    print(lmsList[0])
-
-        ctime = time.time()
-        fps = 1 / (ctime - ptime)
-        ptime = ctime
-
-        cv2.putText(
-            frame, str(int(fps)), (10, 70), cv2.FONT_HERSHEY_PLAIN, 3, (255, 0, 255), 3
-        )
-
-        cv2.imshow("frame", frame)
-        if cv2.waitKey(1) == 27:
-            break
-
-
-if __name__ == "__main__":
-    main()
+while cv2.waitKey(1) != 27:
+    ret, frame = vid.read()
+    if ret:
+        hands = run_hand_landmarker_on_image_tasks_only(frame)
+        cv2.imshow("Hands", hands)
+       
